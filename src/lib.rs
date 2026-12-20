@@ -1,4 +1,5 @@
 #![deny(missing_docs)]
+#![allow(unused_unsafe)]
 //! This crate is for setting environment variables temporarily.
 //!
 //! It is useful for testing with different environment variables that should not interfere.
@@ -6,39 +7,47 @@
 //! # Examples
 //!
 //! ```rust
-//! temp_env::with_var("MY_ENV_VAR", Some("production"), || {
-//!     // Run some code where `MY_ENV_VAR` set to `"production"`.
-//! });
+//! unsafe {
+//!     temp_env::with_var("MY_ENV_VAR", Some("production"), || {
+//!         // Run some code where `MY_ENV_VAR` set to `"production"`.
+//!     });
+//! }
 //!
-//! temp_env::with_vars(
-//!     [
-//!         ("FIRST_VAR", Some("Hello")),
-//!         ("SECOND_VAR", Some("World!")),
-//!     ],
-//!     || {
-//!         // Run some code where `FIRST_VAR` is set to `"Hello"` and `SECOND_VAR` is set to
-//!         // `"World!"`.
-//!     }
-//! );
+//! unsafe {
+//!     temp_env::with_vars(
+//!         [
+//!             ("FIRST_VAR", Some("Hello")),
+//!             ("SECOND_VAR", Some("World!")),
+//!         ],
+//!         || {
+//!             // Run some code where `FIRST_VAR` is set to `"Hello"` and `SECOND_VAR` is set to
+//!             // `"World!"`.
+//!         }
+//!     );
+//! }
 //!
-//! temp_env::with_vars(
-//!     [
-//!         ("FIRST_VAR", Some("Hello")),
-//!         ("SECOND_VAR", None),
-//!     ],
-//!     || {
-//!         // Run some code where `FIRST_VAR` is set to `"Hello"` and `SECOND_VAR` is unset (even if
-//!         // it was set before)
-//!     }
-//! );
+//! unsafe {
+//!     temp_env::with_vars(
+//!         [
+//!             ("FIRST_VAR", Some("Hello")),
+//!             ("SECOND_VAR", None),
+//!         ],
+//!         || {
+//!             // Run some code where `FIRST_VAR` is set to `"Hello"` and `SECOND_VAR` is unset (even if
+//!             // it was set before)
+//!         }
+//!     );
+//! }
 //! ```
 //!
 //! It's possible the closure returns a value:
 //!
 //! ```rust
-//! let s = temp_env::with_var("INNER_ENV_VAR", Some("inner value"), || {
-//!      std::env::var("INNER_ENV_VAR").unwrap()
-//! });
+//! let s = unsafe {
+//!     temp_env::with_var("INNER_ENV_VAR", Some("inner value"), || {
+//!         std::env::var("INNER_ENV_VAR").unwrap()
+//!     })
+//! };
 //! println!("{}", s);
 //! ```
 //!
@@ -59,13 +68,24 @@ static SERIAL_TEST: ReentrantMutex<()> = ReentrantMutex::new(());
 /// panic.
 ///
 /// If `value` is set to `None`, then the environment variable is unset.
-pub fn with_var<K, V, F, R>(key: K, value: Option<V>, closure: F) -> R
+///
+/// # Safety
+///
+/// This function is sound to call in a single-threaded program.
+///
+/// This function is also always sound to call on Windows, in single-threaded
+/// and multi-threaded programs.
+///
+/// In multi-threaded programs on other operating systems, the only sound option is
+/// to not use this function.
+pub unsafe fn with_var<K, V, F, R>(key: K, value: Option<V>, closure: F) -> R
 where
     K: AsRef<OsStr> + Clone + Eq + Hash,
     V: AsRef<OsStr> + Clone,
     F: FnOnce() -> R,
 {
-    with_vars([(key, value)], closure)
+    // SAFETY: The caller must uphold the same process-environment safety requirement as `with_var`.
+    unsafe { with_vars([(key, value)], closure) }
 }
 
 /// Unsets a single environment variable for the duration of the closure.
@@ -75,16 +95,29 @@ where
 ///
 /// This is a shorthand and identical to the following:
 /// ```rust
-/// temp_env::with_var("MY_ENV_VAR", None::<&str>, || {
-///     // Run some code where `MY_ENV_VAR` is unset.
-/// });
+/// unsafe {
+///     temp_env::with_var("MY_ENV_VAR", None::<&str>, || {
+///         // Run some code where `MY_ENV_VAR` is unset.
+///     });
+/// }
 /// ```
-pub fn with_var_unset<K, F, R>(key: K, closure: F) -> R
+///
+/// # Safety
+///
+/// This function is sound to call in a single-threaded program.
+///
+/// This function is also always sound to call on Windows, in single-threaded
+/// and multi-threaded programs.
+///
+/// In multi-threaded programs on other operating systems, the only sound option is
+/// to not use this function.
+pub unsafe fn with_var_unset<K, F, R>(key: K, closure: F) -> R
 where
     K: AsRef<OsStr> + Clone + Eq + Hash,
     F: FnOnce() -> R,
 {
-    with_var(key, None::<&str>, closure)
+    // SAFETY: The caller must uphold the process-environment safety requirement.
+    unsafe { with_var(key, None::<&str>, closure) }
 }
 
 struct RestoreEnv<'a> {
@@ -110,7 +143,11 @@ impl<'a> RestoreEnv<'a> {
 impl Drop for RestoreEnv<'_> {
     fn drop(&mut self) {
         for (var, value) in self.env.iter() {
-            update_env(var, value.as_ref().map(|v| v.as_os_str()));
+            // SAFETY: The public API that created this guard requires no concurrent process
+            // environment access.
+            unsafe {
+                update_env(var, value.as_ref().map(|v| v.as_os_str()));
+            }
         }
     }
 }
@@ -123,7 +160,17 @@ impl Drop for RestoreEnv<'_> {
 /// If a `value` is set to `None`, then the environment variable is unset.
 ///
 /// If the variable with the same name is set multiple times, the last one wins.
-pub fn with_vars<K, V, F, R>(kvs: impl AsRef<[(K, Option<V>)]>, closure: F) -> R
+///
+/// # Safety
+///
+/// This function is sound to call in a single-threaded program.
+///
+/// This function is also always sound to call on Windows, in single-threaded
+/// and multi-threaded programs.
+///
+/// In multi-threaded programs on other operating systems, the only sound option is
+/// to not use this function.
+pub unsafe fn with_vars<K, V, F, R>(kvs: impl AsRef<[(K, Option<V>)]>, closure: F) -> R
 where
     K: AsRef<OsStr> + Clone + Eq + Hash,
     V: AsRef<OsStr> + Clone,
@@ -134,7 +181,10 @@ where
         kvs.as_ref().iter().map(|(k, _)| k.as_ref()),
     );
     for (key, value) in kvs.as_ref() {
-        update_env(key, value.as_ref());
+        // SAFETY: The caller established the process-environment safety requirement.
+        unsafe {
+            update_env(key, value.as_ref());
+        }
     }
     let retval = closure();
     drop(old_env);
@@ -148,18 +198,30 @@ where
 ///
 /// This is a shorthand and identical to the following:
 /// ```rust
-/// temp_env::with_vars(
-///     [
-///         ("FIRST_VAR", None::<&str>),
-///         ("SECOND_VAR", None::<&str>),
-///     ],
-///     || {
-///         // Run some code where `FIRST_VAR` and `SECOND_VAR` are unset (even if
-///         // they were set before)
-///     }
-/// );
+/// unsafe {
+///     temp_env::with_vars(
+///         [
+///             ("FIRST_VAR", None::<&str>),
+///             ("SECOND_VAR", None::<&str>),
+///         ],
+///         || {
+///             // Run some code where `FIRST_VAR` and `SECOND_VAR` are unset (even if
+///             // they were set before)
+///         }
+///     );
+/// }
 /// ```
-pub fn with_vars_unset<K, F, R>(keys: impl AsRef<[K]>, closure: F) -> R
+///
+/// # Safety
+///
+/// This function is sound to call in a single-threaded program.
+///
+/// This function is also always sound to call on Windows, in single-threaded
+/// and multi-threaded programs.
+///
+/// In multi-threaded programs on other operating systems, the only sound option is
+/// to not use this function.
+pub unsafe fn with_vars_unset<K, F, R>(keys: impl AsRef<[K]>, closure: F) -> R
 where
     K: AsRef<OsStr> + Clone + Eq + Hash,
     F: FnOnce() -> R,
@@ -169,17 +231,20 @@ where
         .iter()
         .map(|key| (key, None::<&str>))
         .collect::<Vec<_>>();
-    with_vars(kvs, closure)
+    // SAFETY: The caller established the process-environment safety requirement.
+    unsafe { with_vars(kvs, closure) }
 }
 
-fn update_env<K, V>(key: K, value: Option<V>)
+unsafe fn update_env<K, V>(key: K, value: Option<V>)
 where
     K: AsRef<OsStr>,
     V: AsRef<OsStr>,
 {
     match value {
-        Some(v) => env::set_var(key, v),
-        None => env::remove_var(key),
+        // SAFETY: The caller established the process-environment safety requirement.
+        Some(v) => unsafe { env::set_var(key, v) },
+        // SAFETY: The caller established the process-environment safety requirement.
+        None => unsafe { env::remove_var(key) },
     }
 }
 
@@ -195,10 +260,22 @@ where
 /// #[cfg(feature = "async_closure")]
 /// #[tokio::test]
 /// async fn test_async_closure() {
-///     crate::async_with_vars([("MY_VAR", Some("ok"))], check_var());
+///     unsafe {
+///         crate::async_with_vars([("MY_VAR", Some("ok"))], check_var()).await;
+///     }
 /// }
 /// ```
-pub async fn async_with_vars<K, V, F, R>(kvs: impl AsRef<[(K, Option<V>)]>, closure: F) -> R
+///
+/// # Safety
+///
+/// This function is sound to call in a single-threaded program.
+///
+/// This function is also always sound to call on Windows, in single-threaded
+/// and multi-threaded programs.
+///
+/// In multi-threaded programs on other operating systems, the only sound option is
+/// to not use this function.
+pub async unsafe fn async_with_vars<K, V, F, R>(kvs: impl AsRef<[(K, Option<V>)]>, closure: F) -> R
 where
     K: AsRef<OsStr> + Clone + Eq + Hash,
     V: AsRef<OsStr> + Clone,
@@ -209,7 +286,10 @@ where
         kvs.as_ref().iter().map(|(k, _)| k.as_ref()),
     );
     for (key, value) in kvs.as_ref() {
-        update_env(key, value.as_ref());
+        // SAFETY: The caller established the process-environment safety requirement.
+        unsafe {
+            update_env(key, value.as_ref());
+        }
     }
     let retval = closure.await;
     drop(old_env);
@@ -253,9 +333,11 @@ mod tests {
     fn test_with_var_set() {
         let env_key = &GENERATOR.next();
 
-        crate::with_var(env_key, Some(env_key), || {
-            assert_eq!(env::var(env_key), Ok(env_key.to_string()));
-        });
+        unsafe {
+            crate::with_var(env_key, Some(env_key), || {
+                assert_eq!(env::var(env_key), Ok(env_key.to_string()));
+            });
+        }
 
         assert_eq!(env::var(env_key), Err(VarError::NotPresent));
     }
@@ -264,11 +346,13 @@ mod tests {
     #[test]
     fn test_with_var_set_to_none() {
         let env_key = &GENERATOR.next();
-        env::set_var(env_key, env_key);
+        unsafe { env::set_var(env_key, env_key) };
 
-        crate::with_var(env_key, None::<&str>, || {
-            assert_eq!(env::var(env_key), Err(VarError::NotPresent));
-        });
+        unsafe {
+            crate::with_var(env_key, None::<&str>, || {
+                assert_eq!(env::var(env_key), Err(VarError::NotPresent));
+            });
+        }
 
         assert_eq!(env::var(env_key), Ok(env_key.to_string()));
     }
@@ -277,11 +361,13 @@ mod tests {
     #[test]
     fn test_with_var_unset() {
         let env_key = &GENERATOR.next();
-        env::set_var(env_key, env_key);
+        unsafe { env::set_var(env_key, env_key) };
 
-        crate::with_var_unset(env_key, || {
-            assert_eq!(env::var(env_key), Err(VarError::NotPresent));
-        });
+        unsafe {
+            crate::with_var_unset(env_key, || {
+                assert_eq!(env::var(env_key), Err(VarError::NotPresent));
+            });
+        }
 
         assert_eq!(env::var(env_key), Ok(env_key.to_string()));
     }
@@ -290,11 +376,13 @@ mod tests {
     #[test]
     fn test_with_var_override() {
         let env_key = &GENERATOR.next();
-        env::set_var(env_key, env_key);
+        unsafe { env::set_var(env_key, env_key) };
 
-        crate::with_var(env_key, Some("new"), || {
-            assert_eq!(env::var(env_key), Ok("new".to_string()));
-        });
+        unsafe {
+            crate::with_var(env_key, Some("new"), || {
+                assert_eq!(env::var(env_key), Ok("new".to_string()));
+            });
+        }
 
         assert_eq!(env::var(env_key), Ok(env_key.to_string()));
     }
@@ -303,9 +391,9 @@ mod tests {
     #[test]
     fn test_with_var_panic() {
         let env_key = &GENERATOR.next();
-        env::set_var(env_key, env_key);
+        unsafe { env::set_var(env_key, env_key) };
 
-        let did_panic = panic::catch_unwind(|| {
+        let did_panic = panic::catch_unwind(|| unsafe {
             crate::with_var(env_key, Some("don't panic"), || {
                 assert_eq!(env::var(env_key), Ok("don't panic".to_string()));
                 panic!("abort this closure with a panic.");
@@ -322,13 +410,15 @@ mod tests {
         let env_key_1 = &GENERATOR.next();
         let env_key_2 = &GENERATOR.next();
 
-        crate::with_vars(
-            [(env_key_1, Some(env_key_1)), (env_key_2, Some(env_key_2))],
-            || {
-                assert_eq!(env::var(env_key_1), Ok(env_key_1.to_string()));
-                assert_eq!(env::var(env_key_2), Ok(env_key_2.to_string()));
-            },
-        );
+        unsafe {
+            crate::with_vars(
+                [(env_key_1, Some(env_key_1)), (env_key_2, Some(env_key_2))],
+                || {
+                    assert_eq!(env::var(env_key_1), Ok(env_key_1.to_string()));
+                    assert_eq!(env::var(env_key_2), Ok(env_key_2.to_string()));
+                },
+            );
+        }
 
         assert_eq!(env::var(env_key_1), Err(VarError::NotPresent));
         assert_eq!(env::var(env_key_2), Err(VarError::NotPresent));
@@ -340,14 +430,16 @@ mod tests {
         let env_key_1 = &GENERATOR.next();
         let env_key_2 = &GENERATOR.next();
 
-        let r = crate::with_vars(
-            [(env_key_1, Some(env_key_1)), (env_key_2, Some(env_key_2))],
-            || {
-                let one_is_set = env::var(env_key_1);
-                let two_is_set = env::var(env_key_2);
-                (one_is_set, two_is_set)
-            },
-        );
+        let r = unsafe {
+            crate::with_vars(
+                [(env_key_1, Some(env_key_1)), (env_key_2, Some(env_key_2))],
+                || {
+                    let one_is_set = env::var(env_key_1);
+                    let two_is_set = env::var(env_key_2);
+                    (one_is_set, two_is_set)
+                },
+            )
+        };
 
         let (one_from_closure, two_from_closure) = r;
 
@@ -363,12 +455,14 @@ mod tests {
     fn test_with_vars_unset() {
         let env_key_1 = &GENERATOR.next();
         let env_key_2 = &GENERATOR.next();
-        env::set_var(env_key_1, env_key_1);
+        unsafe { env::set_var(env_key_1, env_key_1) };
 
-        crate::with_vars_unset([env_key_1, env_key_2], || {
-            assert_eq!(env::var(env_key_1), Err(VarError::NotPresent));
-            assert_eq!(env::var(env_key_2), Err(VarError::NotPresent));
-        });
+        unsafe {
+            crate::with_vars_unset([env_key_1, env_key_2], || {
+                assert_eq!(env::var(env_key_1), Err(VarError::NotPresent));
+                assert_eq!(env::var(env_key_2), Err(VarError::NotPresent));
+            });
+        }
 
         assert_eq!(env::var(env_key_1), Ok(env_key_1.to_string()));
         assert_eq!(env::var(env_key_2), Err(VarError::NotPresent));
@@ -379,15 +473,17 @@ mod tests {
     fn test_with_vars_partially_unset() {
         let env_key_1 = &GENERATOR.next();
         let env_key_2 = &GENERATOR.next();
-        env::set_var(env_key_2, env_key_2);
+        unsafe { env::set_var(env_key_2, env_key_2) };
 
-        crate::with_vars(
-            [(env_key_1, Some("set")), (env_key_2, None::<&str>)],
-            || {
-                assert_eq!(env::var(env_key_1), Ok("set".to_string()));
-                assert_eq!(env::var(env_key_2), Err(VarError::NotPresent));
-            },
-        );
+        unsafe {
+            crate::with_vars(
+                [(env_key_1, Some("set")), (env_key_2, None::<&str>)],
+                || {
+                    assert_eq!(env::var(env_key_1), Ok("set".to_string()));
+                    assert_eq!(env::var(env_key_2), Err(VarError::NotPresent));
+                },
+            );
+        }
 
         assert_eq!(env::var(env_key_1), Err(VarError::NotPresent));
         assert_eq!(env::var(env_key_2), Ok(env_key_2.to_string()));
@@ -398,16 +494,18 @@ mod tests {
     fn test_with_vars_override() {
         let env_key_1 = &GENERATOR.next();
         let env_key_2 = &GENERATOR.next();
-        env::set_var(env_key_1, env_key_1);
-        env::set_var(env_key_2, env_key_2);
+        unsafe { env::set_var(env_key_1, env_key_1) };
+        unsafe { env::set_var(env_key_2, env_key_2) };
 
-        crate::with_vars(
-            [(env_key_1, Some("other")), (env_key_2, Some("value"))],
-            || {
-                assert_eq!(env::var(env_key_1), Ok("other".to_string()));
-                assert_eq!(env::var(env_key_2), Ok("value".to_string()));
-            },
-        );
+        unsafe {
+            crate::with_vars(
+                [(env_key_1, Some("other")), (env_key_2, Some("value"))],
+                || {
+                    assert_eq!(env::var(env_key_1), Ok("other".to_string()));
+                    assert_eq!(env::var(env_key_2), Ok("value".to_string()));
+                },
+            );
+        }
 
         assert_eq!(env::var(env_key_1), Ok(env_key_1.to_string()));
         assert_eq!(env::var(env_key_2), Ok(env_key_2.to_string()));
@@ -418,12 +516,14 @@ mod tests {
     fn test_with_vars_same_vars() {
         let env_key = &GENERATOR.next();
 
-        crate::with_vars(
-            [(env_key, Some("initial")), (env_key, Some("override"))],
-            || {
-                assert_eq!(env::var(env_key), Ok("override".to_string()));
-            },
-        );
+        unsafe {
+            crate::with_vars(
+                [(env_key, Some("initial")), (env_key, Some("override"))],
+                || {
+                    assert_eq!(env::var(env_key), Ok("override".to_string()));
+                },
+            );
+        }
 
         assert_eq!(env::var(env_key), Err(VarError::NotPresent));
     }
@@ -432,14 +532,16 @@ mod tests {
     #[test]
     fn test_with_vars_unset_set() {
         let env_key = &GENERATOR.next();
-        env::set_var(env_key, env_key);
+        unsafe { env::set_var(env_key, env_key) };
 
-        crate::with_vars(
-            [(env_key, None::<&str>), (env_key, Some("new value"))],
-            || {
-                assert_eq!(env::var(env_key), Ok("new value".to_string()));
-            },
-        );
+        unsafe {
+            crate::with_vars(
+                [(env_key, None::<&str>), (env_key, Some("new value"))],
+                || {
+                    assert_eq!(env::var(env_key), Ok("new value".to_string()));
+                },
+            );
+        }
 
         assert_eq!(env::var(env_key), Ok(env_key.to_string()));
     }
@@ -449,12 +551,14 @@ mod tests {
     fn test_with_vars_set_unset() {
         let env_key = &GENERATOR.next();
 
-        crate::with_vars(
-            [(env_key, Some("it is set")), (env_key, None::<&str>)],
-            || {
-                assert_eq!(env::var(env_key), Err(VarError::NotPresent));
-            },
-        );
+        unsafe {
+            crate::with_vars(
+                [(env_key, Some("it is set")), (env_key, None::<&str>)],
+                || {
+                    assert_eq!(env::var(env_key), Err(VarError::NotPresent));
+                },
+            );
+        }
 
         assert_eq!(env::var(env_key), Err(VarError::NotPresent));
     }
@@ -464,12 +568,14 @@ mod tests {
         let env_key_1 = &GENERATOR.next();
         let env_key_2 = &GENERATOR.next();
 
-        crate::with_var(env_key_1, Some(env_key_1), || {
-            crate::with_var(env_key_2, Some(env_key_2), || {
-                assert_eq!(env::var(env_key_1), Ok(env_key_1.to_string()));
-                assert_eq!(env::var(env_key_2), Ok(env_key_2.to_string()));
-            })
-        });
+        unsafe {
+            crate::with_var(env_key_1, Some(env_key_1), || {
+                crate::with_var(env_key_2, Some(env_key_2), || {
+                    assert_eq!(env::var(env_key_1), Ok(env_key_1.to_string()));
+                    assert_eq!(env::var(env_key_2), Ok(env_key_2.to_string()));
+                })
+            });
+        }
 
         assert_eq!(env::var(env_key_1), Err(VarError::NotPresent));
         assert_eq!(env::var(env_key_2), Err(VarError::NotPresent));
@@ -479,9 +585,11 @@ mod tests {
     fn test_fn_once() {
         let env_key = &GENERATOR.next();
         let value = String::from("Hello, ");
-        let value = crate::with_var(env_key, Some("world!"), || {
-            value + &env::var(env_key).unwrap()
-        });
+        let value = unsafe {
+            crate::with_var(env_key, Some("world!"), || {
+                value + &env::var(env_key).unwrap()
+            })
+        };
         assert_eq!(value, "Hello, world!");
     }
 
@@ -495,14 +603,18 @@ mod tests {
     #[tokio::test]
     async fn test_async_closure() {
         let env_key = &GENERATOR.next();
-        crate::async_with_vars([(env_key, Some("ok"))], check_var(env_key)).await;
+        unsafe {
+            crate::async_with_vars([(env_key, Some("ok"))], check_var(env_key)).await;
+        }
 
         let f = async {
             let v = env::var(env_key).unwrap();
             assert_eq!(v, "ok".to_owned());
         };
 
-        crate::async_with_vars([(env_key, Some("ok"))], f).await;
+        unsafe {
+            crate::async_with_vars([(env_key, Some("ok"))], f).await;
+        }
     }
 
     #[cfg(feature = "async_closure")]
@@ -513,7 +625,9 @@ mod tests {
         let f = async {
             tx.send(env::var(env_key)).unwrap();
         };
-        crate::async_with_vars([(env_key, Some("ok"))], f).await;
+        unsafe {
+            crate::async_with_vars([(env_key, Some("ok"))], f).await;
+        }
         let value = rx.await.unwrap().unwrap();
         assert_eq!(value, "ok".to_owned());
     }
@@ -524,15 +638,17 @@ mod tests {
         let env_key_1 = &GENERATOR.next();
         let env_key_2 = &GENERATOR.next();
 
-        let r = crate::async_with_vars(
-            [(env_key_1, Some(env_key_1)), (env_key_2, Some(env_key_2))],
-            async {
-                let one_is_set = env::var(env_key_1).unwrap();
-                let two_is_set = env::var(env_key_2).unwrap();
-                (one_is_set, two_is_set)
-            },
-        )
-        .await;
+        let r = unsafe {
+            crate::async_with_vars(
+                [(env_key_1, Some(env_key_1)), (env_key_2, Some(env_key_2))],
+                async {
+                    let one_is_set = env::var(env_key_1).unwrap();
+                    let two_is_set = env::var(env_key_2).unwrap();
+                    (one_is_set, two_is_set)
+                },
+            )
+            .await
+        };
 
         let (one_from_closure, two_from_closure) = r;
         assert_eq!(one_from_closure, env_key_1.to_string());
