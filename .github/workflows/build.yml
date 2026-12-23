@@ -5,7 +5,7 @@ on: [push, pull_request]
 env:
   # Override the resolver setting in `.cargo/config.toml`.
   CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: allow
-  MSRV: 1.63.0
+  MSRV: '1.64'
 
 jobs:
   msrv:
