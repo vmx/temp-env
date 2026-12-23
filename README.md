@@ -12,41 +12,49 @@ Examples
 --------
 
 ```rust
-temp_env::with_var("MY_ENV_VAR", Some("production"), || {
-    // Run some code where `MY_ENV_VAR` is set to `production`.
-});
+unsafe {
+    temp_env::with_var("MY_ENV_VAR", Some("production"), || {
+        // Run some code where `MY_ENV_VAR` is set to `production`.
+    });
+}
 
 
-temp_env::with_vars(
-    [
-        ("FIRST", Some("Hello")),
-        ("SECOND", Some("World!")),
-    ],
-    || {
-        // Run some code where `FIRST` is set to `Hello` and `SECOND` is set to `World!`.
-    }
-);
+unsafe {
+    temp_env::with_vars(
+        [
+            ("FIRST", Some("Hello")),
+            ("SECOND", Some("World!")),
+        ],
+        || {
+            // Run some code where `FIRST` is set to `Hello` and `SECOND` is set to `World!`.
+        }
+    );
+}
 
-temp_env::with_vars(
-    [
-        ("FIRST", Some("Hello")),
-        ("SECOND", None),
-    ],
-    || {
-        // Run some code where `FIRST` is set to `Hello` and `SECOND` is unset (even if
-        // it was set before)
-    }
-);
+unsafe {
+    temp_env::with_vars(
+        [
+            ("FIRST", Some("Hello")),
+            ("SECOND", None),
+        ],
+        || {
+            // Run some code where `FIRST` is set to `Hello` and `SECOND` is unset (even if
+            // it was set before)
+        }
+    );
+}
 
-let value = temp_env::with_var("MY_ENV_VAR", Some("production"), || {
-    // Compute a value in a closure while `MY_ENV_VAR` is set to `production`.
-    let envvar = env::var("MY_ENV_VAR").unwrap();
-    if envvar == "production" {
-        true
-    } else {
-        false
-    }
-});
+let value = unsafe {
+    temp_env::with_var("MY_ENV_VAR", Some("production"), || {
+        // Compute a value in a closure while `MY_ENV_VAR` is set to `production`.
+        let envvar = env::var("MY_ENV_VAR").unwrap();
+        if envvar == "production" {
+            true
+        } else {
+            false
+        }
+    })
+};
 ```
 
 How does it work?
