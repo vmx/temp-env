@@ -3,7 +3,7 @@ name: build
 on: [push, pull_request]
 
 env:
-  MSRV: 1.63.0
+  MSRV: '1.64'
 
 jobs:
   msrv:
